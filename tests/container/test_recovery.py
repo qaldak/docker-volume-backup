@@ -524,11 +524,22 @@ class TestRestoreTopDirectory(TestCase):
 
     @skipIf(not HELPER_IMAGE_AVAILABLE, "no Docker daemon that can run busybox")
     def test_real_volume_gets_owner_and_permissions_of_the_directory(self):
-        """the restore with busybox into a new volume: the root of the volume is not root:root 755 (#197)"""
+        """
+        The restore with busybox into a new volume: the root of the volume is not root:root 755 (#197).
+        The backup file is copied into a volume (docker cp) instead of being mounted from the host: the daemon of the
+        CI is a service that does not see the files of the test runner.
+        """
         owned = {"/data/x": (1000, 1000, 0o755), "/data/y": (70, 70, 0o700)}
 
         for dot_prefix in (False, True):
             backup_file = _create_owned_backup_file(self.dir, owned, dot_prefix=dot_prefix)
+            backup_volume = docker.volume.create().name
+            self.addCleanup(docker.volume.remove, backup_volume)
+            copier = docker.container.create("busybox:latest", volumes=[(backup_volume, "/backup")])
+            try:
+                docker.copy(backup_file, (copier, "/backup/owned.tar.gz"))
+            finally:
+                docker.container.remove(copier)
 
             for source_path, (uid, gid, mode) in owned.items():
                 with self.subTest(dot_prefix=dot_prefix, source_path=source_path):
@@ -537,6 +548,8 @@ class TestRestoreTopDirectory(TestCase):
                     recovery = Recovery(backup_file=backup_file, docker_volume=volume, target_path=source_path,
                                         source_path=source_path)
                     recovery.resolve_source_path()
+                    recovery.backup_path = backup_volume  # mounted as /backup, instead of the directory of the file
+                    recovery.container_backup_file = "owned.tar.gz"
 
                     recovery.restore_volume_backup()
 
