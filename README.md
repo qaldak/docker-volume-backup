@@ -88,10 +88,10 @@ python -m docker_volume_backup.main --restore --backupfile /backup/host-foo-volu
   --volume foo_data --targetpath /foo/data -sp /foo/data
 ```
 
-Existing files with the same name are overwritten. In a terminal the restore asks first if the volume already contains
-files (`-y` skips the question), without a terminal (cron, scripts) it continues and logs a warning. A volume used by a
-**running** container is rejected, containers that are stopped only give a warning. Afterwards every restored file is
-looked up in the volume.
+Owner and permissions are restored including the top directory (the root of the volume). Existing files with the same
+name are overwritten. In a terminal the restore asks first if the volume already contains files (`-y` skips the
+question), without a terminal (cron, scripts) it continues and logs a warning. A volume used by a **running** container
+is rejected, containers that are stopped only give a warning. Afterwards every restored file is looked up in the volume.
 
 ### Cron
 

@@ -1,3 +1,4 @@
+import io
 import os
 import shutil
 import subprocess
@@ -5,6 +6,8 @@ import tarfile
 import tempfile
 from unittest import TestCase, skipIf
 from unittest.mock import patch
+
+from python_on_whales import docker
 
 from docker_volume_backup.container.recovery import Recovery
 
@@ -382,3 +385,163 @@ class TestRecoveryImage(TestCase):
         recovery._exec_docker_run(["find", "/foo/data"])
 
         self.assertEqual("alpine:3.20", docker_run.call_args.args[0])
+
+
+def _create_owned_backup_file(directory, directories, dot_prefix=False, compression="gz"):
+    """
+    Backup file with directories that have an owner and permissions, like a backup of an app that runs as another
+    user: a directory entry and a file of the same owner in it.
+
+    :param directories: dict with directory path in the container -> (uid, gid, mode)
+    """
+    backup_file = os.path.join(directory, f"owned.tar.{compression}")
+    prefix = "./" if dot_prefix else ""
+
+    with tarfile.open(backup_file, f"w:{compression}") as tar:
+        for path, (uid, gid, mode) in directories.items():
+            for name, type_, entry_mode, content in ((path, tarfile.DIRTYPE, mode, b""),
+                                                     (f"{path}/f", tarfile.REGTYPE, 0o644, b"hi")):
+                info = tarfile.TarInfo(prefix + name.lstrip("/"))
+                info.type, info.uid, info.gid, info.mode, info.size = type_, uid, gid, entry_mode, len(content)
+                tar.addfile(info, io.BytesIO(content) if content else None)
+
+    return backup_file
+
+
+def _helper_image_available() -> bool:
+    """a Docker daemon that can run the helper image (busybox)"""
+    if shutil.which("docker") is None:
+        return False
+
+    try:
+        return subprocess.run(["docker", "run", "--rm", "busybox:latest", "true"], capture_output=True,
+                              timeout=180).returncode == 0
+
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+HELPER_IMAGE_AVAILABLE = _helper_image_available()
+CHOWN_COMMAND = ["sh", "-c", 'chown "$1" "$2" && chmod "$3" "$2"', "sh"]
+
+
+class TestRestoreTopDirectory(TestCase):
+    """
+    tar drops the entry of the restored directory (--strip-components): owner and permissions of the target path
+    are applied from the backup file afterwards (#197). Apps that do not run as root could not create files
+    in the volume otherwise.
+    """
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        patcher = patch("builtins.print")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _restore(self, backup_file, target_path="/foo/data", source_path=None):
+        """restore with a mocked helper container. :return: recovery, the commands of the helper container"""
+        recovery = Recovery(backup_file=backup_file, docker_volume="foo_data", target_path=target_path,
+                            source_path=source_path)
+        recovery.resolve_source_path()
+
+        with patch.object(Recovery, "_exec_docker_run", return_value="") as run:
+            recovery.restore_volume_backup()
+
+        return recovery, [call.args[0] for call in run.call_args_list]
+
+    def test_owner_and_permissions_of_the_directory_are_applied_after_extracting(self):
+        for uid, gid, mode, expected_mode in ((1000, 1000, 0o755, "755"), (70, 70, 0o700, "700"),
+                                              (0, 0, 0o755, "755"), (33, 1000, 0o2775, "2775"),
+                                              (1000, 1000, 0o1777, "1777")):
+            with self.subTest(uid=uid, gid=gid, mode=expected_mode):
+                backup_file = _create_owned_backup_file(self.dir, {"/foo/data": (uid, gid, mode)})
+
+                _, commands = self._restore(backup_file)
+
+                self.assertEqual(2, len(commands), commands)
+                self.assertEqual("tar", commands[0][0])
+                self.assertEqual(CHOWN_COMMAND + [f"{uid}:{gid}", "/foo/data", expected_mode], commands[1])
+
+    def test_works_with_dot_prefix_bz2_and_source_path(self):
+        owned = {"/foo/data": (1000, 1000, 0o755), "/foo/config": (70, 70, 0o700)}
+
+        for dot_prefix in (False, True):
+            for compression in ("gz", "bz2"):
+                backup_file = _create_owned_backup_file(self.dir, owned, dot_prefix=dot_prefix,
+                                                        compression=compression)
+
+                for source_path, (uid, gid, mode) in owned.items():
+                    with self.subTest(dot_prefix=dot_prefix, compression=compression, source_path=source_path):
+                        _, commands = self._restore(backup_file, "/volume", source_path)
+
+                        self.assertEqual(CHOWN_COMMAND + [f"{uid}:{gid}", "/volume", f"{mode:o}"], commands[1])
+
+    def test_single_mount_without_source_path_uses_the_only_directory(self):
+        backup_file = _create_owned_backup_file(self.dir, {"/foo/data": (70, 70, 0o700)})
+
+        _, commands = self._restore(backup_file, "/foo/data")
+
+        self.assertEqual(CHOWN_COMMAND + ["70:70", "/foo/data", "700"], commands[1])
+
+    def test_single_file_has_nothing_to_apply(self):
+        backup_file = _create_backup_file(self.dir, MULTI_MOUNT_FILES, roots=MULTI_MOUNT_ROOTS)
+
+        _, commands = self._restore(backup_file, "/volume", "/foo/x.conf")
+
+        self.assertEqual(["tar"], [command[0] for command in commands])
+
+    def test_missing_entry_of_the_directory_logs_a_warning_and_changes_nothing(self):
+        backup_file = os.path.join(self.dir, "link.tar.gz")
+        with tarfile.open(backup_file, "w:gz") as tar:
+            info = tarfile.TarInfo("foo/data")
+            info.type, info.linkname = tarfile.SYMTYPE, "/elsewhere"
+            tar.addfile(info)
+
+        with self.assertLogs("docker_volume_backup.container.recovery", level="WARNING") as log:
+            _, commands = self._restore(backup_file)
+
+        self.assertEqual(["tar"], [command[0] for command in commands])
+        self.assertIn("Entry of '/foo/data' not found", log.output[0])
+        self.assertIn("not changed", log.output[0])
+
+    def test_target_path_with_another_depth_than_the_source_is_not_changed(self):
+        """the directory is not the target path: the layout is not the documented one, nothing is guessed"""
+        backup_file = _create_owned_backup_file(self.dir, {"/foo/data": (1000, 1000, 0o755)})
+
+        _, commands = self._restore(backup_file, "/data")
+
+        self.assertEqual(["tar"], [command[0] for command in commands])
+
+    def test_failing_chown_is_not_swallowed(self):
+        backup_file = _create_owned_backup_file(self.dir, {"/foo/data": (1000, 1000, 0o755)})
+        recovery = Recovery(backup_file=backup_file, docker_volume="foo_data", target_path="/foo/data")
+        recovery.resolve_source_path()
+
+        with patch.object(Recovery, "_exec_docker_run", side_effect=["", RuntimeError("chown failed")]):
+            with self.assertRaises(RuntimeError):
+                recovery.restore_volume_backup()
+
+    @skipIf(not HELPER_IMAGE_AVAILABLE, "no Docker daemon that can run busybox")
+    def test_real_volume_gets_owner_and_permissions_of_the_directory(self):
+        """the restore with busybox into a new volume: the root of the volume is not root:root 755 (#197)"""
+        owned = {"/data/x": (1000, 1000, 0o755), "/data/y": (70, 70, 0o700)}
+
+        for dot_prefix in (False, True):
+            backup_file = _create_owned_backup_file(self.dir, owned, dot_prefix=dot_prefix)
+
+            for source_path, (uid, gid, mode) in owned.items():
+                with self.subTest(dot_prefix=dot_prefix, source_path=source_path):
+                    volume = docker.volume.create().name
+                    self.addCleanup(docker.volume.remove, volume)
+                    recovery = Recovery(backup_file=backup_file, docker_volume=volume, target_path=source_path,
+                                        source_path=source_path)
+                    recovery.resolve_source_path()
+
+                    recovery.restore_volume_backup()
+
+                    stat = docker.run("busybox:latest", ["stat", "-c", "%u:%g %a", source_path,
+                                                         f"{source_path}/f"], remove=True,
+                                      volumes=[(volume, source_path)])
+                    self.assertEqual([f"{uid}:{gid} {mode:o}", f"{uid}:{gid} 644"], stat.splitlines())
+                    self.assertTrue(recovery.check_recovery())
