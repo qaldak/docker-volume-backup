@@ -31,6 +31,9 @@ class Recovery:
         self._source_stored_name = None  # name of the source as stored in the tar file
         self._source_is_file = False
         self._source_has_dot_prefix = False
+        self._root_name = None  # directory of the backup file that is restored into the target path (set by resolve)
+        self._root_depth = 0  # number of path components of the root as stored in the tar file
+        self._root_attributes = None  # (uid, gid, mode) of the root directory entry, None if it has no entry
 
     @staticmethod
     def _normalize_member_name(name: str) -> str:
@@ -40,9 +43,10 @@ class Recovery:
         normalized = posixpath.normpath(str(name)).lstrip("/")
         return "" if normalized == "." else normalized
 
-    def _read_archive(self) -> tuple[dict[str, bool], bool]:
+    def _read_archive(self) -> tuple[dict[str, bool], bool, dict[str, tuple[int, int, int]]]:
         """
-        :return: 1. all members of the backup file: normalized name -> is file, 2. names stored with leading "./"
+        :return: 1. all members of the backup file: normalized name -> is file, 2. names stored with leading "./",
+            3. directories of the backup file: normalized name -> (uid, gid, mode)
         """
         try:
             with tarfile.open(self.backup_file, "r") as tar:
@@ -52,12 +56,15 @@ class Recovery:
             raise ValueError(f"Backup file '{self.backup_file}' can't be read as tar archive: {err}") from err
 
         members = {}
+        directories = {}
         for member in tar_members:
             name = self._normalize_member_name(member.name)
             if name:
                 members[name] = member.isfile()
+                if member.isdir():
+                    directories[name] = (member.uid, member.gid, member.mode & 0o7777)
 
-        return members, any(member.name.startswith("./") for member in tar_members)
+        return members, any(member.name.startswith("./") for member in tar_members), directories
 
     @staticmethod
     def _determine_archive_roots(names) -> list[str]:
@@ -91,7 +98,7 @@ class Recovery:
 
         :raise ValueError: if the source path is not part of the backup file or has to be specified
         """
-        members, has_dot_prefix = self._read_archive()
+        members, has_dot_prefix, directories = self._read_archive()
         roots = self._determine_archive_roots(members)
         available = ", ".join(f"/{root}" for root in roots)
 
@@ -107,11 +114,28 @@ class Recovery:
             self._source_has_dot_prefix = has_dot_prefix
             self._source_stored_name = f"./{source}" if has_dot_prefix else source
             logger.debug(f"Restore source path in backup file: {self._source_stored_name}")
+            self._determine_root(source, members, has_dot_prefix, directories)
             return
 
         if len(roots) > 1:
             raise ValueError(f"Backup file '{self.backup_file}' contains {len(roots)} paths: {available}. "
                              f"Specify the path to restore with --sourcepath.")
+
+        if roots:
+            self._determine_root(roots[0], members, has_dot_prefix, directories)
+
+    def _determine_root(self, name, members, has_dot_prefix, directories):
+        """
+        Remember the directory that is restored into the target path, with its owner and permissions. tar drops the
+        entry of this directory (--strip-components), so the target path would keep owner and permissions of the
+        new volume (root, 755). A single file has nothing to restore.
+        """
+        if members[name]:
+            return
+
+        self._root_name = name
+        self._root_depth = len([part for part in name.split("/") if part]) + (1 if has_dot_prefix else 0)
+        self._root_attributes = directories.get(name)
 
     def restore_volume_backup(self):
         print(f"Restoring Docker volume ... ")
@@ -120,11 +144,37 @@ class Recovery:
             restore_cmd = self._create_tar_cmd()
             logger.debug(f"Restoring Docker volume. Command {restore_cmd}")
             self._exec_docker_run(restore_cmd)
+            self._restore_root_attributes()
             print("Docker volume restored.")
 
         except DockerException as err:
             logger.exception(err)
             raise
+
+    def _restore_root_attributes(self):
+        """
+        Apply owner and permissions of the restored directory (the entry of the backup file that tar drops, see
+        _determine_root) to the target path. Without this, an app that runs as a user other than root could not create
+        files in the restored volume. Nothing is changed if the backup file has no entry for the directory.
+        """
+        if self._root_name is None:
+            return
+
+        if self._root_attributes is None:
+            logger.warning(f"Entry of '/{self._root_name}' not found in backup file '{self.backup_file}'. Owner and "
+                           f"permissions of '{self.target_path}' are not changed.")
+            return
+
+        if self._determine_strip_length() != self._root_depth:
+            # the directory is not the target path (target path with another depth than the source, see README)
+            logger.debug(f"Owner and permissions of '/{self._root_name}' are not applied: "
+                         f"it is not the target path '{self.target_path}'")
+            return
+
+        uid, gid, mode = self._root_attributes
+        logger.debug(f"Set owner {uid}:{gid} and permissions {mode:o} of '{self.target_path}'")
+        self._exec_docker_run(["sh", "-c", 'chown "$1" "$2" && chmod "$3" "$2"', "sh",
+                               f"{uid}:{gid}", self.target_path, f"{mode:o}"])
 
     def check_recovery(self) -> bool:
         """
