@@ -106,6 +106,14 @@ Cron sends mail only if there is output: a successful backup is silent. `docker`
 
 `0` success, `1` backup failed, restore rejected or canceled, or restored volume incomplete. The reason is in the log
 and the alert.
+
+`3` another backup of the same container is running. The second invocation logs the conflict and exits
+without accessing Docker or sending notifications. Backups of different containers can run in parallel.
+
+Use the same container name and lock directory for scheduled and manual runs. Backups use a per-container
+`flock` in `LOG_DIR` (the system temporary directory if unset). The lock is released when the process exits.
+Leave the empty lock file in place, even between runs.
+
 Invalid settings or parameters end with an error message and a non-zero exit code.
 
 ## Alerting
