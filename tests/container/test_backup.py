@@ -322,6 +322,7 @@ class TestBackup(TestCase):
         self.assertIn("no such host", log.output[0])
         self.assertTrue(cfg.hasWarning)
         self.assertIn("Continue with the cached image", cfg.warningMsg)
+        self.assertNotIn("no such host", cfg.warningMsg)  # keep registry errors in the log
         image_pull.assert_called_once()  # no retry for every helper run
         self.assertEqual(2, docker_run.call_count)
 

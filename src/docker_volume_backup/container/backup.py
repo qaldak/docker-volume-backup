@@ -177,11 +177,9 @@ class Backup:
             docker.image.pull(self.base_image, quiet=True)
 
         except DockerException as err:
-            warning_msg = (f"Base image '{self.base_image}' could not be refreshed from the registry. "
-                           f"Continue with the cached image. {err}")
-            cfg.hasWarning = True
-            cfg.warningMsg = warning_msg
-            logger.warning(warning_msg)
+            warning_msg = "Base image could not be refreshed from the registry. Continue with the cached image."
+            cfg.add_warning(warning_msg)
+            logger.warning(f"{warning_msg} Image: '{self.base_image}'. {err}")
 
     def _exec_docker_run(self, cmd: list[str]):
         logger.debug("Execute docker run command")

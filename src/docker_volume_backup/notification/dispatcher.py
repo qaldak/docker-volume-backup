@@ -79,14 +79,11 @@ class Dispatcher:
         if alerting in (Alerting.NEVER, Alerting.UNDEFINED):
             logger.debug("No alerting defined. Nothing to post.")
             return False
+        if alerting == Alerting.ON_WARNING:
+            return cfg.hasWarning or cfg.hasError
         if alerting == Alerting.ON_FAILURE:
-            if not cfg.hasError:
-                logger.debug("No errors occurred. Nothing to post.")
-                return False
-        if alerting == Alerting.ALWAYS:
-            pass
-
-        return True
+            return cfg.hasError
+        return alerting == Alerting.ALWAYS
 
     def notify_chat_receiver(self):
         if not self.__need_alerting(self.alerting):

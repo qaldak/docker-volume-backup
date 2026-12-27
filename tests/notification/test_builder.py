@@ -14,6 +14,12 @@ class MockContainer:
 
 class TestBuilder(TestCase):
 
+    def setUp(self):
+        state = patch.multiple(cfg, hasError=False, hasWarning=False, warningMsg="", errorMsg="",
+                               backup_file="foo.tar.gz", backup_size=4711, job_start_time=1000, job_end_time=1005)
+        state.start()
+        self.addCleanup(state.stop)
+
     @patch("docker_volume_backup.notification.builder.LocalHost.get_hostname", return_value="foo")
     def test_build_chat_message_error(self, host):
         container = MockContainer()
@@ -31,7 +37,25 @@ class TestBuilder(TestCase):
         cfg.hasError = False
 
         msg = Builder.build_chat_message(container.name)
-        self.assertEqual("[foo] Volume backup of container 'foo_bar' successful", msg, "Invalid chat message (success)")
+        self.assertEqual("[foo] Volume backup of container 'foo_bar' successful"
+                         "\nFile: foo.tar.gz (4711 bytes)\nDuration: 0:00:05", msg)
+
+    def test_warnings_do_not_replace_the_backup_result(self):
+        cfg.add_warning("Container still running")
+        cfg.add_warning("Using cached image")
+        for failed in (False, True):
+            with self.subTest(failed=failed):
+                cfg.hasError = failed
+                cfg.errorMsg = "Backup failed" if failed else ""
+                chat = Builder.build_chat_message("Foo")
+                mqtt = Builder.build_mqtt_msg("Foo")
+
+                self.assertIn("Warning: Container still running\nUsing cached image", chat)
+                self.assertIn("Backup failed" if failed else "successful", chat)
+                self.assertTrue(mqtt["hasWarning"])
+                self.assertEqual("Container still running\nUsing cached image", mqtt["warning"])
+                self.assertIs(failed, mqtt["hasError"])
+                self.assertEqual("Backup failed" if failed else "Docker volume backup successful", mqtt["msg"])
 
     @patch.dict("docker_volume_backup.notification.dispatcher.os.environ",
                 {"MQTT_TOPIC": "apps/{HOSTNAME}/{CONTAINER}/backup/"})
@@ -84,6 +108,8 @@ class TestBuilder(TestCase):
              "backupSize": 987654321,
              "duration": "2:00:01",
              "hasError": False,
+             "hasWarning": False,
+             "warning": "",
              "msg": "Docker volume backup successful"},
             mqtt_msg,
             "Invalid MQTT message object")

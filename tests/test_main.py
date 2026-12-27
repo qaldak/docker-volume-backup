@@ -60,6 +60,13 @@ class TestCreateBackup(TestCase):
         self.container.start.assert_called_once()
         self.assertFalse(cfg.hasError)
 
+    def test_new_backup_does_not_report_warnings_from_the_previous_run(self):
+        cfg.hasWarning = True
+        cfg.warningMsg = "Previous backup"
+        self.assertTrue(main.create_backup(self.container, "/backup", restart=False))
+        self.assertFalse(cfg.hasWarning)
+        self.assertEqual("", cfg.warningMsg)
+
     def test_failed_backup_with_restart_still_restarts_container(self):
         self.backup.run_backup.side_effect = RuntimeError("tar failed")
 

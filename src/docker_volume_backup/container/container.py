@@ -165,8 +165,7 @@ class Container:
 
         if not self._is_container_stopped():
             warning_msg = f"Container {self.name} not stopped properly. Continue backup anyway."
-            cfg.hasWarning = True
-            cfg.warningMsg = warning_msg
+            cfg.add_warning(warning_msg)
             logger.warning(warning_msg)
 
     def start(self):
