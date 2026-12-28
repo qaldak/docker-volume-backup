@@ -1,7 +1,9 @@
 import argparse
+import fcntl
 import logging
 import os.path
 import sys
+import tempfile
 import time
 
 from dotenv import load_dotenv
@@ -229,14 +231,33 @@ def main(args: argparse.Namespace) -> int:
     """
     Run backup or restore according to the command line arguments.
 
-    :return: process exit code: 0 on success, 1 if the backup failed or the restored volume is incomplete
+    :return: 0 on success, 1 on failure, 3 if another backup of this container is running
     """
     logger.debug(f"Start volume backup with args '{args}'")
 
     if args.restore:
         return 0 if restore_backup(args.dockervolume, args.targetpath, args.backupfile, args.sourcepath, args.yes) else 1
 
-    return 0 if create_backup(Container(args.container), args.path, args.restart) else 1
+    # Keep the same inode across runs. Closing the descriptor releases the lock, even after an error.
+    lock_dir = os.getenv("LOG_DIR") or tempfile.gettempdir()
+    lock_path = os.path.join(lock_dir, f"docker-volume-backup-{os.path.basename(args.container)}.lock")
+    try:
+        fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    except OSError as err:
+        logger.error(f"Cannot open backup lock '{lock_path}': {err}")
+        return 1
+
+    with os.fdopen(fd, "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            logger.error(f"A backup of container '{args.container}' is already running")
+            return 3
+        except OSError as err:
+            logger.error(f"Cannot acquire backup lock '{lock_path}': {err}")
+            return 1
+
+        return 0 if create_backup(Container(args.container), args.path, args.restart) else 1
 
 
 if __name__ == "__main__":

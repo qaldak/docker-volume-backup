@@ -344,6 +344,11 @@ class TestMain(TestCase):
 
     def setUp(self):
         _reset_cfg()
+        logdir = tempfile.TemporaryDirectory()
+        self.addCleanup(logdir.cleanup)
+        env = patch.dict(os.environ, LOG_DIR=logdir.name)
+        env.start()
+        self.addCleanup(env.stop)
         self.args = MagicMock(backup=True, restore=False, container="foo_bar", path=None, restart=False)
         patcher = patch.object(main, "Container")
         patcher.start()
@@ -363,6 +368,49 @@ class TestMain(TestCase):
 
         create_backup.assert_called_once_with(main.Container.return_value, None, False)
         main.Container.assert_called_once_with("foo_bar")
+
+    def test_concurrent_backups_are_excluded_only_for_the_same_container(self):
+        # Run the second invocation in a separate process with Docker access stubbed out.
+        script = """
+import sys
+from argparse import Namespace
+from unittest.mock import patch
+from docker_volume_backup import main
+
+args = Namespace(restore=False, container=sys.argv[1], path=None, restart=True)
+with patch.object(main, 'Container') as container, patch.object(main, 'create_backup', return_value=True) as backup:
+    code = main.main(args)
+    if code != 0:
+        container.assert_not_called()
+        backup.assert_not_called()
+    sys.exit(code)
+"""
+
+        def invoke(name):
+            return subprocess.run([sys.executable, "-c", script, name], capture_output=True, text=True, timeout=10)
+
+        def while_backing_up(container, path, restart):
+            blocked = invoke("foo_bar")
+            self.assertEqual(3, blocked.returncode, blocked.stderr)
+            self.assertIn("foo_bar", blocked.stderr)
+            other = invoke("other")
+            self.assertEqual(0, other.returncode, other.stderr)
+            return False
+
+        with patch.object(main, "create_backup", side_effect=while_backing_up):
+            self.assertEqual(1, main.main(self.args))
+
+        # Even a failed backup releases the lock.
+        retry = invoke("foo_bar")
+        self.assertEqual(0, retry.returncode, retry.stderr)
+
+    def test_lock_errors_fail_without_starting_a_backup(self):
+        for operation in ("os.open", "fcntl.flock"):
+            with self.subTest(operation=operation), patch(operation, side_effect=OSError("lock unavailable")), \
+                    self.assertLogs("docker_volume_backup.main", level="ERROR") as log:
+                self.assertEqual(1, main.main(self.args))
+                self.assertIn("lock unavailable", log.output[0])
+                main.Container.assert_not_called()
 
     def test_restore_is_run_for_restore_args(self):
         args = MagicMock(backup=False, restore=True, dockervolume="foo_data", targetpath="/foo", backupfile="b.tar.gz",
