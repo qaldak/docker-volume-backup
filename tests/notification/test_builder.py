@@ -15,10 +15,9 @@ class MockContainer:
 class TestBuilder(TestCase):
 
     @patch("docker_volume_backup.notification.builder.LocalHost.get_hostname", return_value="foo")
+    @patch.multiple(cfg, hasError=True, hasWarning=False, errorMsg="Error occurred for tests only.")
     def test_build_chat_message_error(self, host):
         container = MockContainer()
-        cfg.hasError = True
-        cfg.errorMsg = "Error occurred for tests only."
 
         msg = Builder.build_chat_message(container.name)
         self.assertEqual("[foo] An error occurred while backing up container 'foo_bar'"
@@ -26,12 +25,31 @@ class TestBuilder(TestCase):
                          "Invalid chat message (error)")
 
     @patch("docker_volume_backup.notification.builder.LocalHost.get_hostname", return_value="foo")
+    @patch.multiple(cfg, hasError=False, hasWarning=False, backup_file="foo.tar.gz", backup_size=4711,
+                    job_start_time=1000, job_end_time=1005)
     def test_build_chat_message_success(self, host):
-        container = MockContainer()
-        cfg.hasError = False
+        msg = Builder.build_chat_message("foo_bar")
+        self.assertEqual("[foo] Volume backup of container 'foo_bar' successful"
+                         "\nFile: foo.tar.gz (4711 bytes)\nDuration: 0:00:05", msg)
 
-        msg = Builder.build_chat_message(container.name)
-        self.assertEqual("[foo] Volume backup of container 'foo_bar' successful", msg, "Invalid chat message (success)")
+    @patch.multiple(cfg, hasError=False, hasWarning=True, warningMsg="Using cached image")
+    def test_warning_does_not_turn_success_into_an_error(self):
+        self.assertIn("Warning: Using cached image", Builder.build_chat_message("foo"))
+        payload = Builder.build_mqtt_msg("foo")
+        self.assertFalse(payload["hasError"])
+        self.assertTrue(payload["hasWarning"])
+        self.assertEqual("Using cached image", payload["warning"])
+        self.assertEqual("Docker volume backup successful", payload["msg"])
+
+    @patch.multiple(cfg, hasError=True, errorMsg="Backup failed", hasWarning=True, warningMsg="Using cached image")
+    def test_warning_does_not_hide_an_error(self):
+        msg = Builder.build_chat_message("foo")
+        self.assertIn("Error: Backup failed", msg)
+        self.assertIn("Warning: Using cached image", msg)
+        self.assertNotIn("File:", msg)
+        payload = Builder.build_mqtt_msg("foo")
+        self.assertEqual("Backup failed", payload["msg"])
+        self.assertEqual("Using cached image", payload["warning"])
 
     @patch.dict("docker_volume_backup.notification.dispatcher.os.environ",
                 {"MQTT_TOPIC": "apps/{HOSTNAME}/{CONTAINER}/backup/"})
@@ -69,12 +87,10 @@ class TestBuilder(TestCase):
 
     @patch("docker_volume_backup.notification.builder.time.time", return_value=4102398000)
     @patch("docker_volume_backup.notification.builder.LocalHost.get_hostname", return_value="myHost")
+    @patch.multiple(cfg, hasError=False, hasWarning=False, warningMsg="stale",
+                    job_start_time=1924945200, job_end_time=1924952401,
+                    backup_file="myHost-Foo-backup.tar.gz", backup_size=987654321)
     def test_build_mqtt_msg(self, host, time):
-        cfg.job_start_time = 1924945200
-        cfg.job_end_time = 1924952401
-        cfg.backup_file = "myHost-Foo-backup.tar.gz"
-        cfg.backup_size = 987654321
-
         mqtt_msg = Builder.build_mqtt_msg("Foo")
         self.assertEqual(
             {"time": 4102398000,
@@ -84,6 +100,8 @@ class TestBuilder(TestCase):
              "backupSize": 987654321,
              "duration": "2:00:01",
              "hasError": False,
+             "hasWarning": False,
+             "warning": "",
              "msg": "Docker volume backup successful"},
             mqtt_msg,
             "Invalid MQTT message object")

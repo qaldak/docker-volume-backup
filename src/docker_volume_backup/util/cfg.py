@@ -13,3 +13,9 @@ job_end_time = 0
 # backup file infos
 backup_file = ""
 backup_size = 0
+
+
+def record_warning(message: str) -> None:
+    global hasWarning, warningMsg
+    warningMsg = f"{warningMsg}\n{message}" if hasWarning else message
+    hasWarning = True

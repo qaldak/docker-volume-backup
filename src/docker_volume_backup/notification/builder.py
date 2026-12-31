@@ -20,7 +20,12 @@ class Builder:
                 f"\nError: {cfg.errorMsg}\nCheck log file for more details.")
 
         else:
-            msg = f"[{LocalHost.get_hostname()}] Volume backup of container '{container_name}' successful"
+            duration = calc_duration(cfg.job_start_time, cfg.job_end_time)
+            msg = (f"[{LocalHost.get_hostname()}] Volume backup of container '{container_name}' successful"
+                   f"\nFile: {cfg.backup_file} ({cfg.backup_size} bytes)\nDuration: {duration}")
+
+        if cfg.hasWarning:
+            msg += f"\nWarning: {cfg.warningMsg}"
 
         logger.debug(f"chat message generated: {msg}")
         return msg
@@ -42,6 +47,8 @@ class Builder:
             "backupSize": cfg.backup_size,
             "duration": str(calc_duration(cfg.job_start_time, cfg.job_end_time)),
             "hasError": cfg.hasError,
+            "hasWarning": cfg.hasWarning,
+            "warning": cfg.warningMsg if cfg.hasWarning else "",
             "msg": mqtt_msg
         }
 

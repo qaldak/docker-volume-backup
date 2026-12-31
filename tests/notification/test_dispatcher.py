@@ -10,6 +10,34 @@ from docker_volume_backup.util.accessor import Alerting, Receiver
 
 
 class TestDispatcher(TestCase):
+
+    @patch.multiple(cfg, hasError=False, hasWarning=True, warningMsg="Using cached image")
+    def test_warning_only(self):
+        for mode, send in (("ALWAYS", True), ("ON_WARNING", True), ("ON_FAILURE", False), ("NEVER", False)):
+            env = {"CHAT_ALERTING": mode, "CHAT_SERVICE": "SLACK", "MQTT_ALERTING": mode, "MQTT_TOPIC": "backup"}
+            with self.subTest(mode=mode), patch.dict("os.environ", env, clear=True), \
+                    patch("docker_volume_backup.notification.dispatcher.Slack") as slack, \
+                    patch("docker_volume_backup.notification.dispatcher.MQTT") as mqtt:
+                dispatcher = Dispatcher("foo")
+                dispatcher.notify_chat_receiver()
+                dispatcher.notify_mqtt_receiver()
+                self.assertEqual(send, slack.return_value.post_message.called)
+                self.assertEqual(send, mqtt.return_value.send_msg.called)
+                if send:
+                    self.assertIn(cfg.warningMsg, slack.return_value.post_message.call_args.args[0])
+                    self.assertEqual(cfg.warningMsg, mqtt.call_args.args[1]["warning"])
+
+    @patch.dict("os.environ", {"CHAT_SERVICE": "SLACK", "CHAT_ALERTING": "ON_WARNING"}, clear=True)
+    @patch.multiple(cfg, hasError=False, hasWarning=False)
+    @patch("docker_volume_backup.notification.dispatcher.Slack")
+    def test_on_warning_skips_clean_runs_and_includes_failures(self, slack):
+        dispatcher = Dispatcher("foo")
+        dispatcher.notify_chat_receiver()
+        slack.assert_not_called()
+        cfg.hasError = True
+        dispatcher.notify_chat_receiver()
+        slack.return_value.post_message.assert_called_once()
+
     @patch.dict("docker_volume_backup.notification.dispatcher.os.environ",
                 {"CHAT_ALERTING": "FOO", "CHAT_SERVICE": "MESSENGER", "COMM_ALERTING": ""})
     def test_dispatcher_init_env_undefined(self):
