@@ -8,20 +8,17 @@ from unittest.mock import MagicMock, patch
 from python_on_whales import DockerException
 
 from docker_volume_backup import main
-from docker_volume_backup.util import cfg
+from docker_volume_backup.util.backup_status import status
 
 
-def _reset_cfg():
-    cfg.hasError = False
-    cfg.errorMsg = ""
-    cfg.hasWarning = False
-    cfg.warningMsg = ""
+def _reset_status():
+    status.reset()
 
 
 class TestCreateBackup(TestCase):
 
     def setUp(self):
-        _reset_cfg()
+        _reset_status()
         self.container = MagicMock()
         self.container.name = "foo_bar"
         self.container.exists.return_value = True
@@ -42,14 +39,14 @@ class TestCreateBackup(TestCase):
         self.dispatcher = main.Dispatcher.return_value
 
     def tearDown(self):
-        _reset_cfg()
+        _reset_status()
 
     def test_success_without_restart_does_not_touch_container(self):
         self.assertTrue(main.create_backup(self.container, "/backup", restart=False))
 
         self.container.stop.assert_not_called()
         self.container.start.assert_not_called()
-        self.assertFalse(cfg.hasError)
+        self.assertFalse(status.has_error)
         self.dispatcher.notify_chat_receiver.assert_called_once()
         self.dispatcher.notify_mqtt_receiver.assert_called_once()
 
@@ -58,19 +55,19 @@ class TestCreateBackup(TestCase):
 
         self.container.stop.assert_called_once()
         self.container.start.assert_called_once()
-        self.assertFalse(cfg.hasError)
+        self.assertFalse(status.has_error)
 
     def test_warnings_accumulate_only_within_one_backup(self):
-        self.container.stop.side_effect = lambda: cfg.record_warning("Stop warning")
-        self.backup.run_backup.side_effect = lambda: cfg.record_warning("Image warning")
+        self.container.stop.side_effect = lambda: status.record_warning("Stop warning")
+        self.backup.run_backup.side_effect = lambda: status.record_warning("Image warning")
         self.assertTrue(main.create_backup(self.container, "/backup", restart=True))
-        self.assertTrue(cfg.hasWarning)
-        self.assertEqual("Stop warning\nImage warning", cfg.warningMsg)
+        self.assertTrue(status.has_warning)
+        self.assertEqual("Stop warning\nImage warning", status.warning_msg)
 
         self.backup.run_backup.side_effect = None
         self.assertTrue(main.create_backup(self.container, "/backup", restart=False))
-        self.assertFalse(cfg.hasWarning)
-        self.assertEqual("", cfg.warningMsg)
+        self.assertFalse(status.has_warning)
+        self.assertEqual("", status.warning_msg)
 
     def test_failed_backup_with_restart_still_restarts_container(self):
         self.backup.run_backup.side_effect = RuntimeError("tar failed")
@@ -80,8 +77,8 @@ class TestCreateBackup(TestCase):
 
         self.container.stop.assert_called_once()
         self.container.start.assert_called_once()
-        self.assertTrue(cfg.hasError)
-        self.assertIn("tar failed", str(cfg.errorMsg))
+        self.assertTrue(status.has_error)
+        self.assertIn("tar failed", str(status.error_msg))
         self.dispatcher.notify_chat_receiver.assert_called_once()
 
     def test_failed_chown_with_restart_still_restarts_container(self):
@@ -117,8 +114,8 @@ class TestCreateBackup(TestCase):
         with self.assertLogs("docker_volume_backup.main", level="ERROR"):
             self.assertFalse(main.create_backup(self.container, "/backup", restart=True))
 
-        self.assertTrue(cfg.hasError)
-        self.assertIn("not (re)started properly", str(cfg.errorMsg))
+        self.assertTrue(status.has_error)
+        self.assertIn("not (re)started properly", str(status.error_msg))
         self.dispatcher.notify_chat_receiver.assert_called_once()
 
     def test_failing_restart_keeps_original_backup_error(self):
@@ -128,12 +125,12 @@ class TestCreateBackup(TestCase):
         with self.assertLogs("docker_volume_backup.main", level="ERROR"):
             self.assertFalse(main.create_backup(self.container, "/backup", restart=True))
 
-        self.assertIn("tar failed", str(cfg.errorMsg))
-        self.assertIn("not (re)started properly", str(cfg.errorMsg))
+        self.assertIn("tar failed", str(status.error_msg))
+        self.assertIn("not (re)started properly", str(status.error_msg))
 
     def test_failing_notification_does_not_change_backup_result(self):
         def notification_failed():
-            cfg.hasError = True  # e.g. Slack.post_message marks failed posting as error
+            status.record_error("error")  # e.g. Slack.post_message marks failed posting as error
 
         self.dispatcher.notify_chat_receiver.side_effect = notification_failed
 
@@ -143,12 +140,12 @@ class TestCreateBackup(TestCase):
 class TestCreateBackupMissingBackupFile(TestCase):
     """
     The real Backup class is used: if the backup file is not found on the host after the backup, the error has to
-    arrive in cfg (result, exit code and notifications depend on it)
+    arrive in the backup status (result, exit code and notifications depend on it)
     """
 
     def setUp(self):
-        _reset_cfg()
-        self.addCleanup(_reset_cfg)
+        _reset_status()
+        self.addCleanup(_reset_status)
 
         self.container = MagicMock()
         self.container.name = "foo_bar"
@@ -166,7 +163,7 @@ class TestCreateBackupMissingBackupFile(TestCase):
         self.notified = {}
 
         def notify():
-            self.notified.update(has_error=cfg.hasError, error_msg=cfg.errorMsg)
+            self.notified.update(has_error=status.has_error, error_msg=status.error_msg)
 
         patches = [
             patch.object(main.LocalHost, "is_docker_daemon_running", return_value=True),
@@ -180,15 +177,15 @@ class TestCreateBackupMissingBackupFile(TestCase):
             self.addCleanup(p.stop)
         main.Dispatcher.return_value.notify_chat_receiver.side_effect = notify
 
-    def test_missing_backup_file_sets_error_in_cfg(self):
+    def test_missing_backup_file_sets_error_in_status(self):
         with self.assertLogs("docker_volume_backup", level="ERROR"):
             result = main.create_backup(self.container, "/backup", restart=False)
 
         self.assertFalse(result)
-        self.assertTrue(cfg.hasError)
-        self.assertIsInstance(cfg.errorMsg, FileNotFoundError)
-        self.assertIn("/nonexistent_backup_dir/", str(cfg.errorMsg))
-        self.assertIn("No such file or directory", str(cfg.errorMsg))
+        self.assertTrue(status.has_error)
+        self.assertIsInstance(status.error_msg, FileNotFoundError)
+        self.assertIn("/nonexistent_backup_dir/", str(status.error_msg))
+        self.assertIn("No such file or directory", str(status.error_msg))
 
     def test_missing_backup_file_error_is_known_when_notifications_are_sent(self):
         with self.assertLogs("docker_volume_backup", level="ERROR"):
@@ -208,8 +205,8 @@ class TestVerificationFailureIsReported(TestCase):
            "MQTT_TOPIC": "backup/{CONTAINER}", "SLACK_AUTH_TOKEN": "x", "SLACK_CHANNEL_ID": "y"}
 
     def setUp(self):
-        _reset_cfg()
-        self.addCleanup(_reset_cfg)
+        _reset_status()
+        self.addCleanup(_reset_status)
 
         self.container = MagicMock()
         self.container.name = "foo_bar"
@@ -281,8 +278,8 @@ class TestNotificationErrors(TestCase):
     """a failing notification must neither stop the other one nor change the result of the backup"""
 
     def setUp(self):
-        _reset_cfg()
-        self.addCleanup(_reset_cfg)
+        _reset_status()
+        self.addCleanup(_reset_status)
 
         self.container = MagicMock()
         self.container.name = "foo_bar"
@@ -333,7 +330,7 @@ class TestNotificationErrors(TestCase):
             result = main.create_backup(self.container, "/backup", restart=False)
 
         self.assertFalse(result)
-        self.assertTrue(cfg.hasError)
+        self.assertTrue(status.has_error)
 
     def test_notification_setup_failing_does_not_raise(self):
         main.Dispatcher.side_effect = RuntimeError("invalid alerting")
@@ -355,7 +352,7 @@ class TestNotificationErrors(TestCase):
 class TestMain(TestCase):
 
     def setUp(self):
-        _reset_cfg()
+        _reset_status()
         logdir = tempfile.TemporaryDirectory()
         self.addCleanup(logdir.cleanup)
         env = patch.dict(os.environ, LOG_DIR=logdir.name)

@@ -2,7 +2,7 @@ import logging
 
 from python_on_whales import docker, DockerException
 
-from docker_volume_backup.util import cfg
+from docker_volume_backup.util.backup_status import status
 
 logger = logging.getLogger(__name__)
 
@@ -53,8 +53,7 @@ class Volume:
                 raise AttributeError(err)
 
         except DockerException as err:
-            cfg.hasError = True
-            cfg.errorMsg = err
+            status.record_error(err)
 
             logger.error(err)
             raise

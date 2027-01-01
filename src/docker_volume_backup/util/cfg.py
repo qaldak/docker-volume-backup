@@ -1,8 +1,4 @@
-# globals
-hasError = False
-errorMsg = ""
-hasWarning = False
-warningMsg = ""
+# Values of the current backup run (time and file infos). Errors and warnings: see util/backup_status.py
 
 # time globals
 backup_start_time = 0
@@ -13,9 +9,3 @@ job_end_time = 0
 # backup file infos
 backup_file = ""
 backup_size = 0
-
-
-def record_warning(message: str) -> None:
-    global hasWarning, warningMsg
-    warningMsg = f"{warningMsg}\n{message}" if hasWarning else message
-    hasWarning = True

@@ -6,12 +6,14 @@ from slack_sdk.errors import SlackApiError
 
 from docker_volume_backup.notification.dispatcher import Dispatcher
 from docker_volume_backup.util import cfg
+from docker_volume_backup.util.backup_status import status
 from docker_volume_backup.util.accessor import Alerting, Receiver
 
 
 class TestDispatcher(TestCase):
 
-    @patch.multiple(cfg, hasError=False, hasWarning=True, warningMsg="Using cached image")
+    @patch.object(status, "errors", [])
+    @patch.object(status, "warnings", ["Using cached image"])
     def test_warning_only(self):
         for mode, send in (("ALWAYS", True), ("ON_WARNING", True), ("ON_FAILURE", False), ("NEVER", False)):
             env = {"CHAT_ALERTING": mode, "CHAT_SERVICE": "SLACK", "MQTT_ALERTING": mode, "MQTT_TOPIC": "backup"}
@@ -24,17 +26,18 @@ class TestDispatcher(TestCase):
                 self.assertEqual(send, slack.return_value.post_message.called)
                 self.assertEqual(send, mqtt.return_value.send_msg.called)
                 if send:
-                    self.assertIn(cfg.warningMsg, slack.return_value.post_message.call_args.args[0])
-                    self.assertEqual(cfg.warningMsg, mqtt.call_args.args[1]["warning"])
+                    self.assertIn(status.warning_msg, slack.return_value.post_message.call_args.args[0])
+                    self.assertEqual(status.warning_msg, mqtt.call_args.args[1]["warning"])
 
     @patch.dict("os.environ", {"CHAT_SERVICE": "SLACK", "CHAT_ALERTING": "ON_WARNING"}, clear=True)
-    @patch.multiple(cfg, hasError=False, hasWarning=False)
+    @patch.object(status, "errors", [])
+    @patch.object(status, "warnings", [])
     @patch("docker_volume_backup.notification.dispatcher.Slack")
     def test_on_warning_skips_clean_runs_and_includes_failures(self, slack):
         dispatcher = Dispatcher("foo")
         dispatcher.notify_chat_receiver()
         slack.assert_not_called()
-        cfg.hasError = True
+        status.record_error("error")
         dispatcher.notify_chat_receiver()
         slack.return_value.post_message.assert_called_once()
 
@@ -65,7 +68,7 @@ class TestDispatcher(TestCase):
                 {"CHAT_ALERTING": "ON_FAILURE", "CHAT_SERVICE": "SLACK", "COMM_ALERTING": "NEVER"})
     @patch("docker_volume_backup.notification.dispatcher.Builder.build_chat_message", return_value="Bar")
     def test_dispatcher_notify_receiver_onfailure_noerror(self, msg):
-        cfg.hasError = False
+        status.reset()
         Dispatcher("Foo").notify_chat_receiver()
         self.assertEqual("", Dispatcher("Foo").msg)  # Todo: check
 
@@ -74,7 +77,7 @@ class TestDispatcher(TestCase):
     @patch("docker_volume_backup.notification.dispatcher.Builder.build_chat_message", return_value="Foobar")
     @patch("docker_volume_backup.notification.dispatcher.Slack.post_message", return_value="")
     def test_dispatcher_notify_receiver_slack_onfailure(self, msg, post):
-        cfg.hasError = True
+        status.record_error("error")
         dispatcher = Dispatcher("Foo")
         with self.assertLogs("docker_volume_backup.notification.dispatcher", level="DEBUG") as log:
             dispatcher.notify_chat_receiver()
@@ -87,7 +90,7 @@ class TestDispatcher(TestCase):
                 {"CHAT_ALERTING": "ON_FAILURE", "CHAT_SERVICE": "SIGNAL", "COMM_ALERTING": "NEVER"})
     @patch("docker_volume_backup.notification.dispatcher.Builder.build_chat_message", return_value="Foobar")
     def test_dispatcher_notify_receiver_onfailure(self, msg):
-        cfg.hasError = True
+        status.record_error("error")
         dispatcher = Dispatcher("Foo")
         with self.assertLogs("docker_volume_backup.notification.dispatcher", level="DEBUG") as log:
             dispatcher.notify_chat_receiver()
@@ -104,8 +107,9 @@ class TestDispatcherMqttPayload(TestCase):
 
     def setUp(self):
         self._saved = {name: getattr(cfg, name) for name in
-                       ("hasError", "errorMsg", "backup_file", "backup_size", "job_start_time", "job_end_time")}
+                       ("backup_file", "backup_size", "job_start_time", "job_end_time")}
         self.addCleanup(lambda: [setattr(cfg, name, value) for name, value in self._saved.items()])
+        self.addCleanup(status.reset)
 
     def _published(self):
         """:return: arguments of the mosquitto_pub command that was sent"""
@@ -123,7 +127,7 @@ class TestDispatcherMqttPayload(TestCase):
         return run.call_args.kwargs["command"]
 
     def test_successful_backup(self):
-        cfg.hasError = False
+        status.reset()
         cfg.backup_file = "myhost-foo_bar-volume-backup.tar.gz"
         cfg.backup_size = 4711
         cfg.job_start_time, cfg.job_end_time = 1000, 1005
@@ -139,8 +143,7 @@ class TestDispatcherMqttPayload(TestCase):
         self.assertEqual("Docker volume backup successful", payload["msg"])
 
     def test_failed_backup_with_exception(self):
-        cfg.hasError = True
-        cfg.errorMsg = FileNotFoundError(2, "No such file or directory: '/backup/foo \"bar\".tar.gz'")
+        status.record_error(FileNotFoundError(2, "No such file or directory: '/backup/foo \"bar\".tar.gz'"))
         cfg.backup_file = ""
         cfg.backup_size = None
         cfg.job_start_time, cfg.job_end_time = 1000, 1001
@@ -155,8 +158,7 @@ class TestDispatcherMqttPayload(TestCase):
         """successful backup, Slack not reachable: MQTT (ON_FAILURE) must not report an error"""
         env = {"CHAT_ALERTING": "ALWAYS", "CHAT_SERVICE": "SLACK", "SLACK_AUTH_TOKEN": "x", "SLACK_CHANNEL_ID": "C1",
                "MQTT_ALERTING": "ON_FAILURE", "MQTT_BROKER": "b", "MQTT_PORT": "1883", "MQTT_TOPIC": "t/{CONTAINER}"}
-        cfg.hasError = False
-        cfg.errorMsg = ""
+        status.reset()
         cfg.job_start_time, cfg.job_end_time = 1000, 1001
 
         with patch.dict("docker_volume_backup.notification.dispatcher.os.environ", env, clear=True), \
@@ -171,5 +173,5 @@ class TestDispatcherMqttPayload(TestCase):
                 dispatcher.notify_chat_receiver()
             dispatcher.notify_mqtt_receiver()
 
-        self.assertFalse(cfg.hasError)
+        self.assertFalse(status.has_error)
         run.assert_not_called()  # ON_FAILURE and the backup was successful: no MQTT message

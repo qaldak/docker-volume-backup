@@ -11,7 +11,7 @@ from unittest.mock import patch
 from python_on_whales import DockerException
 
 from docker_volume_backup.container.backup import Backup
-from docker_volume_backup.util import cfg
+from docker_volume_backup.util.backup_status import status
 
 
 class MockContainer:
@@ -307,10 +307,8 @@ class TestBackup(TestCase):
                                        stderr=b"dial tcp: lookup registry-1.docker.io: no such host"))
     @patch("docker_volume_backup.container.backup.docker.run", return_value="Everything is allright")
     def test_exec_docker_run_continues_with_cached_image_if_pull_fails(self, docker_run, image_pull, should_refresh):
-        cfg.hasWarning = False
-        cfg.warningMsg = ""
-        self.addCleanup(setattr, cfg, "hasWarning", False)
-        self.addCleanup(setattr, cfg, "warningMsg", "")
+        status.reset()
+        self.addCleanup(status.reset)
         backup = Backup(container=MockContainer(), backup_dir=MockBackupDir())
 
         with self.assertLogs("docker_volume_backup.container.backup", level="WARNING") as log:
@@ -320,8 +318,8 @@ class TestBackup(TestCase):
         self.assertEqual(1, len(log.output), log.output)
         self.assertIn("could not be refreshed from the registry. Continue with the cached image", log.output[0])
         self.assertIn("no such host", log.output[0])
-        self.assertTrue(cfg.hasWarning)
-        self.assertIn("Continue with the cached image", cfg.warningMsg)
+        self.assertTrue(status.has_warning)
+        self.assertIn("Continue with the cached image", status.warning_msg)
         image_pull.assert_called_once()  # no retry for every helper run
         self.assertEqual(2, docker_run.call_count)
 
@@ -334,8 +332,7 @@ class TestBackup(TestCase):
     @patch("docker_volume_backup.container.backup.docker.run", return_value="")
     def test_run_backup_succeeds_if_registry_is_not_reachable_on_refresh_day(self, docker_run, image_pull,
                                                                              should_refresh, hostname, filesize):
-        self.addCleanup(setattr, cfg, "hasWarning", False)
-        self.addCleanup(setattr, cfg, "warningMsg", "")
+        self.addCleanup(status.reset)
 
         with self.assertLogs("docker_volume_backup.container.backup", level="WARNING"):
             Backup(container=MockContainer(), backup_dir=MockBackupDir()).run_backup()
