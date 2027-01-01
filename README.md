@@ -163,6 +163,6 @@ Contributions are welcome. Open an issue or a pull request.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Uses [python-on-whales](https://github.com/gabrieldemarmiesse/python-on-whales),
+GPL-3.0, see [LICENSE](LICENSE). Uses [python-on-whales](https://github.com/gabrieldemarmiesse/python-on-whales),
 [busybox](https://hub.docker.com/_/busybox), [eclipse-mosquitto](https://hub.docker.com/_/eclipse-mosquitto)
 and the [Slack SDK](https://slack.dev); their license terms apply.
