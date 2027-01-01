@@ -60,6 +60,18 @@ class TestCreateBackup(TestCase):
         self.container.start.assert_called_once()
         self.assertFalse(cfg.hasError)
 
+    def test_warnings_accumulate_only_within_one_backup(self):
+        self.container.stop.side_effect = lambda: cfg.record_warning("Stop warning")
+        self.backup.run_backup.side_effect = lambda: cfg.record_warning("Image warning")
+        self.assertTrue(main.create_backup(self.container, "/backup", restart=True))
+        self.assertTrue(cfg.hasWarning)
+        self.assertEqual("Stop warning\nImage warning", cfg.warningMsg)
+
+        self.backup.run_backup.side_effect = None
+        self.assertTrue(main.create_backup(self.container, "/backup", restart=False))
+        self.assertFalse(cfg.hasWarning)
+        self.assertEqual("", cfg.warningMsg)
+
     def test_failed_backup_with_restart_still_restarts_container(self):
         self.backup.run_backup.side_effect = RuntimeError("tar failed")
 

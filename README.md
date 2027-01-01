@@ -8,7 +8,7 @@ volume and reports the result via Slack and/or MQTT. Meant to run on the Docker 
 - One archive per container with all its writable volumes and bind mounts (gzip or bzip2)
 - Optional stop and start of the container during the backup
 - Restore into a new or existing volume, also on another host
-- Alerting via Slack and MQTT (always or on failure)
+- Alerting via Slack and MQTT (always, on warnings or on failure)
 - Runs `tar` in a short-lived helper container, no extra tools needed on the host
 - Safe defaults: restricted file permissions, data mounted read-only, a failed run keeps the last good backup
 
@@ -43,7 +43,7 @@ e.g. `/var/backups/docker`. `~` is not supported, relative paths depend on the w
 | `BASE_IMAGE`                             | Helper image, needs `sh`, `tar`, `mv`, `rm`, `chown`, `chmod`, `find` | `busybox:latest`         |
 | `VERIFY_BACKUP`                          | `false` skips the check of the new archive (see Backup)               | `true`                   |
 | `IMAGE_REFRESH_DAY`                      | Day of the month on which the helper image is pulled again            | `1`                      |
-| `CHAT_ALERTING`, `MQTT_ALERTING`         | `ALWAYS`, `ON_FAILURE` or `NEVER`                                     | no alerting              |
+| `CHAT_ALERTING`, `MQTT_ALERTING`         | `ALWAYS`, `ON_WARNING`, `ON_FAILURE` or `NEVER`                       | no alerting              |
 | `CHAT_SERVICE`                           | `SLACK`                                                               | -                        |
 | `SLACK_AUTH_TOKEN`, `SLACK_CHANNEL_ID`   | Required for Slack                                                    | -                        |
 | `MQTT_BROKER`, `MQTT_PORT`, `MQTT_TOPIC` | Required for MQTT. Topic placeholders: `{HOSTNAME}`, `{CONTAINER}`    | -                        |
@@ -122,13 +122,21 @@ Invalid settings or parameters end with an error message and a non-zero exit cod
 
 ## Alerting
 
-Slack receives a short text. MQTT receives JSON on `MQTT_TOPIC`:
+Set each channel independently. `ON_WARNING` sends a notification for warnings and failures.
+`ON_FAILURE` still sends only for failures. A warning alone leaves the backup successful.
+
+Slack shows the host, container and result. On success it includes the archive filename, size in bytes
+and job duration. Any warnings follow the result, including when the backup fails.
+
+MQTT receives JSON on `MQTT_TOPIC`. This example shows a successful backup with a warning.
 
 ```json
 {"time": 1793000000, "host": "myhost", "container": "foo", "backupFile": "myhost-foo-volume-backup.tar.gz",
- "backupSize": 987654321, "duration": "0:02:13", "hasError": false, "msg": "Docker volume backup successful"}
+ "backupSize": 987654321, "duration": "0:02:13", "hasError": false, "msg": "Docker volume backup successful",
+ "hasWarning": true, "warning": "Container foo not stopped properly. Continue backup anyway."}
 ```
 
+`warning` holds the warnings separated by newlines, or an empty string when `hasWarning` is false.
 `msg` holds the error text on failure. A notification that fails is only logged, it does not change the result or the
 exit code of the backup and does not stop the other notification. The broker address must be reachable from inside a container (not
 `localhost`). The message is sent through a running container with `mqtt` or `mosquitto` in its name, otherwise through

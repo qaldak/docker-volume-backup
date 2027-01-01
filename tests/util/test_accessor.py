@@ -86,6 +86,12 @@ class TestAccessorEnvSettings(TestCase):
         load_dotenv("tests/fixtures/env_files/.env_ok")
         self.assertIsNone(EnvSettings().validate(), "Validate correct env settings failed")
 
+    def test_warning_alerts_require_receiver_settings(self):
+        for setting in ("CHAT_ALERTING", "MQTT_ALERTING"):
+            with self.subTest(setting=setting), patch.dict(os.environ, {setting: "ON_WARNING"}, clear=True):
+                with self.assertRaisesRegex(ValueError, setting):
+                    EnvSettings().validate()
+
     def test_validate_env_settings_chat_error(self):
         load_dotenv("tests/fixtures/env_files/.env_chat_error")
         with self.assertRaises(ValueError) as err:

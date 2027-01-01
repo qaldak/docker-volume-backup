@@ -109,7 +109,7 @@ class BackupDir:
 class EnvSettings:
 
     def __validate_chat_settings(self):
-        if os.getenv("CHAT_ALERTING") in (Alerting.ALWAYS.name, Alerting.ON_FAILURE.name):
+        if os.getenv("CHAT_ALERTING") in (Alerting.ALWAYS.name, Alerting.ON_WARNING.name, Alerting.ON_FAILURE.name):
             if not os.getenv("CHAT_SERVICE") == Receiver.SLACK.name:
                 err = "CHAT_ALERTING enabled but CHAT_SERVICE not correct. Check .env config."
                 logger.error(err)
@@ -126,7 +126,7 @@ class EnvSettings:
 
     @staticmethod
     def __validate_mqtt_settings():
-        if os.getenv("MQTT_ALERTING") in (Alerting.ALWAYS.name, Alerting.ON_FAILURE.name):
+        if os.getenv("MQTT_ALERTING") in (Alerting.ALWAYS.name, Alerting.ON_WARNING.name, Alerting.ON_FAILURE.name):
             if not (os.getenv("MQTT_BROKER") and os.getenv("MQTT_PORT") and os.getenv("MQTT_TOPIC")):
                 err = "MQTT_ALERTING enabled but MQTT config not correct. Check .env config."
                 raise ValueError(err)
@@ -185,6 +185,7 @@ def calc_duration(start: int, end: int) -> timedelta:
 
 class Alerting(Enum):
     ALWAYS = 10
+    ON_WARNING = 15
     ON_FAILURE = 20
     NEVER = 90
     UNDEFINED = 99

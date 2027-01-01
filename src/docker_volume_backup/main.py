@@ -78,6 +78,8 @@ def create_backup(container, path, restart) -> bool:
     logger.info(f"Start volume backup for container '{container.name}'")
     logger.debug(f"Container: {container.name}, Backup path: {path}")
     cfg.job_start_time = int(time.time())
+    cfg.hasWarning = False
+    cfg.warningMsg = ""
     container_stopped = False
 
     try:
