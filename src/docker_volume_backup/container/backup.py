@@ -7,6 +7,7 @@ from datetime import datetime
 from python_on_whales import docker, DockerException
 
 from docker_volume_backup.util import cfg
+from docker_volume_backup.util.backup_status import status
 from docker_volume_backup.util.accessor import (LocalHost, calc_duration, Compression, FileExtension, parse_file_mode,
                                                 get_base_image)
 
@@ -179,7 +180,7 @@ class Backup:
         except DockerException as err:
             warning_msg = (f"Base image '{self.base_image}' could not be refreshed from the registry. "
                            "Continue with the cached image.")
-            cfg.record_warning(warning_msg)
+            status.record_warning(warning_msg)
             logger.warning("%s %s", warning_msg, err)
 
     def _exec_docker_run(self, cmd: list[str]):

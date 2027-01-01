@@ -8,7 +8,7 @@ import time
 import python_on_whales.exceptions
 from python_on_whales import docker, DockerClient
 
-from docker_volume_backup.util import cfg
+from docker_volume_backup.util.backup_status import status
 
 logger = logging.getLogger(__name__)
 
@@ -165,7 +165,7 @@ class Container:
 
         if not self._is_container_stopped():
             warning_msg = f"Container {self.name} not stopped properly. Continue backup anyway."
-            cfg.record_warning(warning_msg)
+            status.record_warning(warning_msg)
             logger.warning(warning_msg)
 
     def start(self):
@@ -183,8 +183,7 @@ class Container:
 
         if not self._is_container_running():
             error_msg = f"Container {self.name} not (re)started properly. Check container state"
-            cfg.hasError = True
-            cfg.errorMsg = error_msg
+            status.record_error(error_msg)
             raise RuntimeError(error_msg)
 
     def _is_container_running(self) -> bool:

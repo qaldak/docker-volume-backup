@@ -14,6 +14,7 @@ from docker_volume_backup.container.recovery import Recovery
 from docker_volume_backup.container.volume import Volume
 from docker_volume_backup.notification.dispatcher import Dispatcher
 from docker_volume_backup.util import cfg
+from docker_volume_backup.util.backup_status import status
 from docker_volume_backup.util.accessor import BackupDir, LocalHost, EnvSettings
 from docker_volume_backup.util.argparser import ArgParser
 from docker_volume_backup.util.logger import Logger
@@ -26,7 +27,7 @@ def _restart_container(container):
     Start a container that was stopped for the backup. A failing start is flagged as error and
     added to an already existing backup error instead of replacing it.
     """
-    previous_error = cfg.errorMsg if cfg.hasError else None
+    previous_error = status.error_msg if status.has_error else None
 
     try:
         container.start()
@@ -34,11 +35,10 @@ def _restart_container(container):
     except Exception as err:
         logger.exception(err)
 
-        cfg.hasError = True
         if previous_error:
-            cfg.errorMsg = f"{previous_error}. Additionally, container '{container.name}' could not be restarted: {err}"
+            status.record_error(f"{previous_error}. Additionally, container '{container.name}' could not be restarted: {err}")
         else:
-            cfg.errorMsg = err
+            status.record_error(err)
 
 
 def _send_notifications(container_name: str):
@@ -78,8 +78,7 @@ def create_backup(container, path, restart) -> bool:
     logger.info(f"Start volume backup for container '{container.name}'")
     logger.debug(f"Container: {container.name}, Backup path: {path}")
     cfg.job_start_time = int(time.time())
-    cfg.hasWarning = False
-    cfg.warningMsg = ""
+    status.reset()
     container_stopped = False
 
     try:
@@ -119,8 +118,7 @@ def create_backup(container, path, restart) -> bool:
             backup.change_file_permissions()
 
     except Exception as err:
-        cfg.hasError = True
-        cfg.errorMsg = err
+        status.record_error(err)
 
         logger.exception(err)
 
@@ -132,7 +130,7 @@ def create_backup(container, path, restart) -> bool:
         cfg.job_end_time = int(time.time())
 
         # determine the result before notifying: a failing notification must not change the backup result
-        success = not cfg.hasError
+        success = not status.has_error
         if success:
             logger.info(f"Volume backup for container '{container.name}' completed successfully")
 

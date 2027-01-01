@@ -5,7 +5,7 @@ from enum import Enum
 from docker_volume_backup.notification.builder import Builder
 from docker_volume_backup.notification.mqtt import MQTT
 from docker_volume_backup.notification.slack import Slack
-from docker_volume_backup.util import cfg
+from docker_volume_backup.util.backup_status import status
 from docker_volume_backup.util.accessor import Alerting, Receiver
 
 logger = logging.getLogger(__name__)
@@ -80,8 +80,8 @@ class Dispatcher:
             logger.debug("No alerting defined. Nothing to post.")
             return False
         if alerting == Alerting.ON_WARNING:
-            return cfg.hasWarning or cfg.hasError
-        if alerting == Alerting.ON_FAILURE and not cfg.hasError:
+            return status.has_warning or status.has_error
+        if alerting == Alerting.ON_FAILURE and not status.has_error:
             logger.debug("No errors occurred. Nothing to post.")
             return False
         return True

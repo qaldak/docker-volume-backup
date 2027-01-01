@@ -15,7 +15,7 @@ from python_on_whales.client_config import ClientConfig
 from python_on_whales.components.container.models import ContainerInspectResult
 
 from docker_volume_backup.container.container import Container
-from docker_volume_backup.util import cfg
+from docker_volume_backup.util.backup_status import status
 
 KEEP = object()
 
@@ -191,11 +191,8 @@ class TestContainerState(TestCase):
         for p in patches:
             self.addCleanup(p.stop)
 
-        for name in ("hasError", "hasWarning"):
-            self.addCleanup(setattr, cfg, name, False)
-        for name in ("errorMsg", "warningMsg"):
-            self.addCleanup(setattr, cfg, name, "")
-        cfg.hasError = cfg.hasWarning = False
+        self.addCleanup(status.reset)
+        status.reset()
 
     def _states(self, *running_states):
         self.inspect.side_effect = _inspect_returning(*running_states)
@@ -258,7 +255,7 @@ class TestContainerState(TestCase):
             Container("Foo").start()
 
         start.assert_called_once_with("Foo")
-        self.assertFalse(cfg.hasError)
+        self.assertFalse(status.has_error)
 
     def test_start_fails_if_container_never_runs(self):
         self._states(False, False, False, False)
@@ -269,7 +266,7 @@ class TestContainerState(TestCase):
                 Container("Foo").start()
 
         self.assertIn("not (re)started properly", str(err.exception))
-        self.assertTrue(cfg.hasError)
+        self.assertTrue(status.has_error)
 
     def test_stop_without_warning_if_container_stops_after_a_retry(self):
         """used to report 'not stopped properly' although the container was stopped at the 2nd check"""
@@ -279,7 +276,7 @@ class TestContainerState(TestCase):
                 patch("docker_volume_backup.container.container.docker.container.stop"):
             Container("Foo").stop()
 
-        self.assertFalse(cfg.hasWarning)
+        self.assertFalse(status.has_warning)
 
     def test_stop_warns_if_container_never_stops(self):
         self._states(True, True, True, True)
@@ -289,8 +286,8 @@ class TestContainerState(TestCase):
                 self.assertLogs("docker_volume_backup.container.container", level="WARNING"):
             Container("Foo").stop()
 
-        self.assertTrue(cfg.hasWarning)
-        self.assertIn("not stopped properly", cfg.warningMsg)
+        self.assertTrue(status.has_warning)
+        self.assertIn("not stopped properly", status.warning_msg)
 
 
 class TestContainerBindMounts(TestCase):

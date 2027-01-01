@@ -5,7 +5,7 @@ from dotenv import load_dotenv
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 
-from docker_volume_backup.util import cfg
+from docker_volume_backup.util.backup_status import status
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +22,7 @@ class Slack:
         self.auth_token = os.getenv("SLACK_AUTH_TOKEN")
         self.channel = os.getenv("SLACK_CHANNEL_ID")
         self.client = WebClient(token=self.auth_token)
-        self.emoji = ":exclamation:" if cfg.hasError else ""
+        self.emoji = ":exclamation:" if status.has_error else ""
 
     def post_message(self, msg):
         """
@@ -42,7 +42,7 @@ class Slack:
             logger.debug(f"{str(response)[1:66]} ...")
 
         except SlackApiError as err:
-            # A failed post is not a backup error: cfg.hasError is the state of the backup and decides the content
+            # A failed post is not a backup error: status.has_error is the state of the backup and decides the content
             # of the MQTT message and whether an ON_FAILURE alert is sent. Setting it here would report a successful
             # backup as failed (hasError=true, empty msg) whenever Slack is not reachable (see #156).
             logger.error(err)
