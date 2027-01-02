@@ -95,6 +95,40 @@ class Backup:
             logger.error(err)
             raise
 
+    @staticmethod
+    def _get_exclude_patterns() -> list[str]:
+        """
+        determine exclude patterns for tar from BACKUP_EXCLUDE in .env (comma-separated).
+        Leading slashes are stripped so patterns match archive-relative paths (see "-C /").
+
+        :return: list of exclude patterns (list[str])
+        """
+        raw = os.getenv("BACKUP_EXCLUDE") or ""
+        patterns = []
+        for entry in raw.split(","):
+            pattern = entry.strip().lstrip("/")
+            if pattern:
+                patterns.append(pattern)
+        return patterns
+
+    @staticmethod
+    def _is_unsupported_exclude_error(err: DockerException) -> bool:
+        """
+        :return: True if the DockerException stderr/message indicates tar rejected --exclude
+        """
+        stderr = getattr(err, "stderr", None)
+        if isinstance(stderr, bytes):
+            stderr_text = stderr.decode("utf-8", errors="replace")
+        else:
+            stderr_text = str(stderr or "")
+        combined = f"{stderr_text}\n{err}".lower()
+        return any(phrase in combined for phrase in (
+            "unrecognized option",
+            "unknown option",
+            "invalid option",
+            "illegal option",
+        ))
+
     def _create_tar_cmd(self) -> list[str]:
         """
         creates a tar command to back up all determined volumes and bindings of the input container.
@@ -109,7 +143,13 @@ class Backup:
         # "-C /" + paths without leading "/" gives identical archive member names as before,
         # but avoids the "tar: removing leading '/' from member names" message on stderr (cron mail).
         tar_cmd = ["tar", "c", f"{cmp_method}", "-f",
-                   f"{self._get_backup_tmp_filepath()}", "-C", "/"]
+                   f"{self._get_backup_tmp_filepath()}"]
+
+        for pattern in self._get_exclude_patterns():
+            tar_cmd.append(f"--exclude={pattern}")
+            logger.debug(f"Exclude pattern {pattern} added to tar command")
+
+        tar_cmd.extend(["-C", "/"])
 
         for volume in self.container.docker_volumes:
             tar_cmd.append(f"{volume}".lstrip("/"))
@@ -360,6 +400,7 @@ class Backup:
         if not self.container.has_docker_volume and not self.container.has_docker_bindings:
             raise AssertionError("No volumes to backup")
 
+        exclude_patterns = self._get_exclude_patterns()
         tar_cmd = self._create_tar_cmd()
 
         # Todo: check issue when running on windows?
@@ -369,7 +410,15 @@ class Backup:
             logger.info(f"Execute Volume backup for container '{self.container.name}'. tar command: {tar_cmd}")
             cfg.backup_start_time = int(time.time())
 
-            tmp = self._exec_docker_run(self._with_umask(tar_cmd))
+            try:
+                tmp = self._exec_docker_run(self._with_umask(tar_cmd))
+            except DockerException as err:
+                if exclude_patterns and self._is_unsupported_exclude_error(err):
+                    raise RuntimeError(
+                        f"BACKUP_EXCLUDE is not supported by 'tar' in helper image '{self.base_image}'. "
+                        "Configure a BASE_IMAGE with GNU tar (e.g. debian:stable-slim)."
+                    ) from err
+                raise
 
             self._verify_backup_file()
             self._publish_backup_file()

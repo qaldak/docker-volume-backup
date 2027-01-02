@@ -3,6 +3,7 @@ import os
 import shutil
 import stat
 import subprocess
+import tarfile
 import tempfile
 from datetime import datetime
 from unittest import TestCase, skipIf
@@ -611,3 +612,96 @@ class TestBackup(TestCase):
                 os.umask(previous_umask)
 
             self.assertEqual(0o640, stat.S_IMODE(os.stat(os.path.join(directory, "b.tar.gz")).st_mode))
+
+    # --- exclude patterns (BACKUP_EXCLUDE, #168) ---
+
+    @patch.dict("docker_volume_backup.container.backup.os.environ",
+                {"BACKUP_EXCLUDE": "*.log, /foo/data/cache , ,tmp/*"}, clear=True)
+    @patch("docker_volume_backup.container.backup.LocalHost.get_hostname", return_value="groot")
+    def test_create_tar_cmd_with_exclude_patterns(self, host):
+        backup = Backup(container=MockContainer(), backup_dir=MockBackupDir())
+        tar_cmd = backup._create_tar_cmd()
+        self.assertEqual([
+            "tar", "c", "-z", "-f", "/backup/groot-foo_bar-volume-backup.tar.gz.tmp",
+            "--exclude=*.log", "--exclude=foo/data/cache", "--exclude=tmp/*",
+            "-C", "/", "foo/data", "foo/config", "bar/log",
+        ], tar_cmd)
+
+    @patch.dict("docker_volume_backup.container.backup.os.environ",
+                {"BACKUP_EXCLUDE": " , / , "}, clear=True)
+    @patch("docker_volume_backup.container.backup.LocalHost.get_hostname", return_value="groot")
+    def test_create_tar_cmd_ignores_empty_exclude_entries(self, host):
+        backup = Backup(container=MockContainer(), backup_dir=MockBackupDir())
+        tar_cmd = backup._create_tar_cmd()
+        self.assertEqual([
+            "tar", "c", "-z", "-f", "/backup/groot-foo_bar-volume-backup.tar.gz.tmp",
+            "-C", "/", "foo/data", "foo/config", "bar/log",
+        ], tar_cmd)
+
+    def test_unsupported_exclude_in_helper_image_raises_clear_error(self):
+        for stderr in (b"tar: unrecognized option '--exclude'", b"tar: unrecognized option: exclude"):
+            with self.subTest(stderr=stderr):
+                calls = []
+
+                def docker_run(image, cmd, **kwargs):
+                    calls.append(_kind(cmd))
+                    if calls[-1] == "tar":
+                        raise DockerException(command_launched=cmd, return_code=1, stderr=stderr)
+                    return ""
+
+                env = {"BACKUP_EXCLUDE": "*.cache", "BASE_IMAGE": "busybox:latest"}
+                with patch.dict("docker_volume_backup.container.backup.os.environ", env, clear=True), \
+                        patch("docker_volume_backup.container.backup.Backup._should_refresh_image", return_value=False), \
+                        patch("docker_volume_backup.container.backup.LocalHost.get_hostname", return_value="groot"), \
+                        patch("docker_volume_backup.container.backup.docker.run", side_effect=docker_run):
+                    with self.assertRaises(RuntimeError) as ctx:
+                        Backup(container=MockContainer(), backup_dir=MockBackupDir()).run_backup()
+
+                self.assertEqual(["tar", "rm"], calls)
+                self.assertIn("BACKUP_EXCLUDE", str(ctx.exception))
+                self.assertIn("busybox:latest", str(ctx.exception))
+                self.assertIn("debian:stable-slim", str(ctx.exception))
+                self.assertIsInstance(ctx.exception.__cause__, DockerException)
+
+    def test_other_tar_error_with_exclude_keeps_docker_exception(self):
+        with patch.dict("docker_volume_backup.container.backup.os.environ",
+                        {"BACKUP_EXCLUDE": "*.cache"}, clear=True), \
+                patch("docker_volume_backup.container.backup.Backup._should_refresh_image", return_value=False), \
+                patch("docker_volume_backup.container.backup.LocalHost.get_hostname", return_value="groot"), \
+                patch("docker_volume_backup.container.backup.docker.run",
+                      side_effect=[DockerException(command_launched=["tar"], return_code=2,
+                                                   stderr=b"tar: foo/data: Cannot stat: No such file"), ""]):
+            with self.assertRaises(DockerException) as ctx:
+                Backup(container=MockContainer(), backup_dir=MockBackupDir()).run_backup()
+
+        self.assertEqual(2, ctx.exception.return_code)
+
+    @skipIf(shutil.which("tar") is None, "tar not available")
+    def test_tar_exclude_omits_matching_paths_from_archive(self):
+        """run tar with the generated --exclude options on the host and verify excluded files are absent"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = os.path.join(directory, "root")
+            os.makedirs(os.path.join(root, "foo", "data", "cache"))
+            with open(os.path.join(root, "foo", "data", "keep.txt"), "w") as f:
+                f.write("keep")
+            with open(os.path.join(root, "foo", "data", "skip.log"), "w") as f:
+                f.write("skip")
+            with open(os.path.join(root, "foo", "data", "cache", "temp.bin"), "w") as f:
+                f.write("cache")
+
+            archive = os.path.join(directory, "backup.tar.gz")
+            with patch.dict("docker_volume_backup.container.backup.os.environ",
+                            {"BACKUP_EXCLUDE": "*.log, /foo/data/cache"}, clear=True):
+                exclude_args = [f"--exclude={pattern}" for pattern in Backup._get_exclude_patterns()]
+
+            subprocess.run(
+                ["tar", "c", "-z", "-f", archive, *exclude_args, "-C", root, "foo/data"],
+                check=True,
+            )
+
+            with tarfile.open(archive, "r:gz") as tf:
+                names = [name.rstrip("/") for name in tf.getnames()]
+
+            self.assertIn("foo/data/keep.txt", names)
+            self.assertNotIn("foo/data/skip.log", names)
+            self.assertNotIn("foo/data/cache/temp.bin", names)
