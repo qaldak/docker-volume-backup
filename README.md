@@ -40,6 +40,7 @@ e.g. `/var/backups/docker`. `~` is not supported, relative paths depend on the w
 | `BACKUP_FILE_OWNER`, `BACKUP_FILE_GROUP` | User and group id of the backup file                                  | user who runs the backup |
 | `BACKUP_FILE_PERMS`, `BACKUP_DIR_PERMS`  | Octal permissions of the backup file / of a created directory         | `640` / `750`            |
 | `COMPRESSION_METHOD`                     | `GZIP` or `BZIP2`                                                     | `GZIP`                   |
+| `BACKUP_EXCLUDE`                         | Comma-separated `tar --exclude` patterns (archive-relative, no leading `/`; needs GNU tar in `BASE_IMAGE`, e.g. `debian:stable-slim`) | -                        |
 | `BASE_IMAGE`                             | Helper image, needs `sh`, `tar`, `mv`, `rm`, `chown`, `chmod`, `find` | `busybox:latest`         |
 | `VERIFY_BACKUP`                          | `false` skips the check of the new archive (see Backup)               | `true`                   |
 | `IMAGE_REFRESH_DAY`                      | Day of the month on which the helper image is pulled again            | `1`                      |
